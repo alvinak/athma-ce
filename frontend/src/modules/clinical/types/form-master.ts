@@ -67,6 +67,9 @@ export interface FormMaster {
   updatedAt: string;
   // Only present on the single-record GET, not the list endpoint.
   bundle?: OpenMedFormBundle;
+  // From bundle.applicability.encounterTypes (list endpoint). null/undefined
+  // means the form applies to every encounter.
+  applicableEncounterTypes?: string[] | null;
 }
 
 export interface CreateFormMasterInput {

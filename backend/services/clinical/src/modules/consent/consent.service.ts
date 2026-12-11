@@ -82,7 +82,11 @@ export class ConsentService {
       effectiveUntil.setDate(effectiveUntil.getDate() + requirement.validityDays);
     }
 
-    // Check for existing active consent of same type
+    // Check for an existing active consent of the same type for the same linked
+    // entity. A consent linked to an entity (e.g. one dental procedure consent)
+    // only supersedes an earlier consent for that same entity, so consenting to
+    // one procedure does not withdraw consent to another of the same type.
+    // Unlinked consents keep superseding each other as before.
     const existingConsent = await this.prisma.patientConsent.findFirst({
       where: {
         tenantId: context.tenantId,
@@ -90,6 +94,8 @@ export class ConsentService {
         consentType: dto.consentType,
         isActive: true,
         consentStatus: ConsentStatus.GRANTED,
+        linkedEntityType: dto.linkedEntityType ?? null,
+        linkedEntityId: dto.linkedEntityId ?? null,
       },
     });
 

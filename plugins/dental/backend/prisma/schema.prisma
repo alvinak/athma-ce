@@ -1,0 +1,852 @@
+// Dental plugin schema. Every table lives in plugin_dental and carries tenant_id.
+// References to core records (patients, encounters, orders, charges, staff) are
+// plain UUID columns with no cross-schema foreign keys. Teeth are FDI SmallInt.
+
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["postgresqlExtensions"]
+  output          = "../generated"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("CLINICAL_DATABASE_URL")
+  schemas  = ["plugin_dental"]
+}
+
+// ─── Catalogue ──────────────────────────────────────────────────────────────
+
+model DentalProcedureCatalog {
+  id                 String   @id @default(uuid()) @db.Uuid
+  tenantId           String   @map("tenant_id") @db.Uuid
+
+  code               String   @db.VarChar(20)            // local D-xxxx code
+  externalCode       String?  @map("external_code") @db.VarChar(20) // e.g. licensed CDT code
+  name               String   @db.VarChar(200)
+  category           String   @db.VarChar(30)
+  toothScope         String   @default("tooth") @map("tooth_scope") @db.VarChar(20)
+  requiresSurfaces   Boolean  @default(false) @map("requires_surfaces")
+  resultingCondition String?  @map("resulting_condition") @db.VarChar(40) // chart state after completion
+  billingCode        String?  @map("billing_code") @db.VarChar(50)        // RCM billing item code
+  listPriceMinor     Int?     @map("list_price_minor")                     // fallback price, minor units
+  currency           String?  @db.VarChar(3)
+  prepMinutes        Int      @default(0) @map("prep_minutes")
+  baseMinutes        Int      @default(30) @map("base_minutes")
+  perToothMinutes    Int      @default(0) @map("per_tooth_minutes")
+  cleanupMinutes     Int      @default(0) @map("cleanup_minutes")
+  consentTemplateCode String? @map("consent_template_code") @db.VarChar(100)
+  requiresLab        Boolean  @default(false) @map("requires_lab")
+  requiresLotCapture Boolean  @default(false) @map("requires_lot_capture")
+  active             Boolean  @default(true)
+
+  createdBy          String?  @map("created_by") @db.Uuid
+  updatedBy          String?  @map("updated_by") @db.Uuid
+  createdAt          DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@unique([tenantId, code])
+  @@index([tenantId, category, active])
+  @@map("procedure_catalog")
+  @@schema("plugin_dental")
+}
+
+// ─── Medical alerts ─────────────────────────────────────────────────────────
+
+model DentalMedicalAlert {
+  id         String   @id @default(uuid()) @db.Uuid
+  tenantId   String   @map("tenant_id") @db.Uuid
+  patientId  String   @map("patient_id") @db.Uuid
+
+  code       String   @db.VarChar(50)
+  severity   String   @db.VarChar(20) // info | caution | critical
+  note       String?  @db.Text
+  active     Boolean  @default(true)
+
+  createdBy  String?  @map("created_by") @db.Uuid
+  updatedBy  String?  @map("updated_by") @db.Uuid
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt  DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@unique([tenantId, patientId, code])
+  @@index([tenantId, patientId, active])
+  @@map("medical_alerts")
+  @@schema("plugin_dental")
+}
+
+/// A clinician's confirmation that the alert list was reviewed with the
+/// patient, with a snapshot of the active alerts at that moment.
+model DentalMedicalAlertReview {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @map("tenant_id") @db.Uuid
+  patientId   String   @map("patient_id") @db.Uuid
+  encounterId String?  @map("encounter_id") @db.Uuid
+
+  snapshot    Json     @default("[]")
+  notes       String?  @db.Text
+  reviewedBy  String?  @map("reviewed_by") @db.Uuid
+  reviewedAt  DateTime @default(now()) @map("reviewed_at") @db.Timestamptz(6)
+
+  @@index([tenantId, patientId, reviewedAt])
+  @@map("medical_alert_reviews")
+  @@schema("plugin_dental")
+}
+
+// ─── Chart ──────────────────────────────────────────────────────────────────
+
+/// One finding on one tooth. Never edited: resolved when it no longer applies,
+/// or marked entered_in_error. The chart at any moment is the fold of the
+/// entries present then.
+model DentalChartEntry {
+  id               String    @id @default(uuid()) @db.Uuid
+  tenantId         String    @map("tenant_id") @db.Uuid
+  patientId        String    @map("patient_id") @db.Uuid
+  encounterId      String?   @map("encounter_id") @db.Uuid
+  procedureId      String?   @map("procedure_id") @db.Uuid    // dental procedure that produced it
+
+  tooth            Int       @db.SmallInt                      // FDI
+  code             String    @db.VarChar(40)
+  surfaces         String    @default("") @db.VarChar(7)       // canonical M O I D B L P
+  bridgeGroupId    String?   @map("bridge_group_id") @db.Uuid
+  status           String    @default("present") @db.VarChar(20) // present | resolved | entered_in_error
+  notes            String?   @db.Text
+
+  recordedAt       DateTime  @default(now()) @map("recorded_at") @db.Timestamptz(6)
+  recordedBy       String?   @map("recorded_by") @db.Uuid
+  resolvedAt       DateTime? @map("resolved_at") @db.Timestamptz(6)
+  resolvedBy       String?   @map("resolved_by") @db.Uuid
+  resolutionReason String?   @map("resolution_reason") @db.Text
+
+  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@index([tenantId, patientId, tooth])
+  @@index([tenantId, patientId, recordedAt])
+  @@index([tenantId, encounterId])
+  @@map("chart_entries")
+  @@schema("plugin_dental")
+}
+
+/// A named bookmark of the folded chart, e.g. at the end of a visit.
+model DentalChartSnapshot {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @map("tenant_id") @db.Uuid
+  patientId   String   @map("patient_id") @db.Uuid
+  encounterId String?  @map("encounter_id") @db.Uuid
+  label       String   @db.VarChar(200)
+  takenAt     DateTime @default(now()) @map("taken_at") @db.Timestamptz(6)
+  takenBy     String?  @map("taken_by") @db.Uuid
+  state       Json     @default("[]")
+
+  @@index([tenantId, patientId, takenAt])
+  @@map("chart_snapshots")
+  @@schema("plugin_dental")
+}
+
+/// Eruption record per tooth, used to lay out mixed dentitions.
+model DentalToothStatus {
+  id         String   @id @default(uuid()) @db.Uuid
+  tenantId   String   @map("tenant_id") @db.Uuid
+  patientId  String   @map("patient_id") @db.Uuid
+  tooth      Int      @db.SmallInt
+  status     String   @db.VarChar(30) // erupted | unerupted | exfoliated | congenitally_missing
+  updatedBy  String?  @map("updated_by") @db.Uuid
+  updatedAt  DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@unique([tenantId, patientId, tooth])
+  @@map("tooth_statuses")
+  @@schema("plugin_dental")
+}
+
+// ─── Perio ──────────────────────────────────────────────────────────────────
+
+model PerioExam {
+  id           String    @id @default(uuid()) @db.Uuid
+  tenantId     String    @map("tenant_id") @db.Uuid
+  patientId    String    @map("patient_id") @db.Uuid
+  encounterId  String?   @map("encounter_id") @db.Uuid
+  examDate     DateTime  @default(now()) @map("exam_date") @db.Timestamptz(6)
+  status       String    @default("draft") @db.VarChar(20) // draft | final
+  examinerId   String?   @map("examiner_id") @db.Uuid
+  notes        String?   @db.Text
+  summary      Json      @default("{}")
+  finalizedAt  DateTime? @map("finalized_at") @db.Timestamptz(6)
+  finalizedBy  String?   @map("finalized_by") @db.Uuid
+  createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  teeth        PerioToothRecord[]
+  sites        PerioSiteRecord[]
+
+  @@index([tenantId, patientId, examDate])
+  @@map("perio_exams")
+  @@schema("plugin_dental")
+}
+
+model PerioToothRecord {
+  id        String    @id @default(uuid()) @db.Uuid
+  tenantId  String    @map("tenant_id") @db.Uuid
+  examId    String    @map("exam_id") @db.Uuid
+  tooth     Int       @db.SmallInt
+  missing   Boolean   @default(false)
+  mobility  Int?      @db.SmallInt
+  furcation Json      @default("{}")
+  exam      PerioExam @relation(fields: [examId], references: [id], onDelete: Cascade)
+
+  @@unique([examId, tooth])
+  @@index([tenantId, examId])
+  @@map("perio_teeth")
+  @@schema("plugin_dental")
+}
+
+model PerioSiteRecord {
+  id             String    @id @default(uuid()) @db.Uuid
+  tenantId       String    @map("tenant_id") @db.Uuid
+  examId         String    @map("exam_id") @db.Uuid
+  tooth          Int       @db.SmallInt
+  site           String    @db.VarChar(2)
+  probingDepth   Int?      @map("probing_depth") @db.SmallInt
+  gingivalMargin Int?      @map("gingival_margin") @db.SmallInt
+  cal            Int?      @db.SmallInt
+  bleeding       Boolean   @default(false)
+  suppuration    Boolean   @default(false)
+  plaque         Boolean   @default(false)
+  exam           PerioExam @relation(fields: [examId], references: [id], onDelete: Cascade)
+
+  @@unique([examId, tooth, site])
+  @@index([tenantId, examId])
+  @@map("perio_sites")
+  @@schema("plugin_dental")
+}
+
+// ─── Clinical: diagnoses and procedures ─────────────────────────────────────
+
+/// A diagnosis with its teeth. The diagnosis itself is a core
+/// encounter_diagnoses row (encounter_diagnosis_id); this row adds the teeth.
+model DentalDiagnosis {
+  id                   String    @id @default(uuid()) @db.Uuid
+  tenantId             String    @map("tenant_id") @db.Uuid
+  patientId            String    @map("patient_id") @db.Uuid
+  encounterId          String    @map("encounter_id") @db.Uuid
+  encounterDiagnosisId String?   @map("encounter_diagnosis_id") @db.Uuid // core public.encounter_diagnoses
+
+  icdCode              String    @map("icd_code") @db.VarChar(20)
+  label                String    @db.VarChar(255)
+  diagnosisType        String    @default("primary") @map("diagnosis_type") @db.VarChar(20)
+  teeth                Int[]     @db.SmallInt
+  status               String    @default("active") @db.VarChar(20) // active | resolved | entered_in_error
+  notes                String?   @db.Text
+  statusReason         String?   @map("status_reason") @db.Text
+
+  createdBy            String?   @map("created_by") @db.Uuid
+  updatedBy            String?   @map("updated_by") @db.Uuid
+  createdAt            DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt            DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@index([tenantId, patientId, createdAt])
+  @@index([tenantId, encounterId])
+  @@map("diagnoses")
+  @@schema("plugin_dental")
+}
+
+/// A dental procedure: a core clinical order (clinical_order_id) plus where in
+/// the mouth it is done. Completion charts the result, records materials and
+/// canals, and (from the billing stage) posts the charge.
+model DentalProcedure {
+  id                String    @id @default(uuid()) @db.Uuid
+  tenantId          String    @map("tenant_id") @db.Uuid
+  patientId         String    @map("patient_id") @db.Uuid
+  encounterId       String    @map("encounter_id") @db.Uuid
+  clinicalOrderId   String?   @map("clinical_order_id") @db.Uuid   // core public.clinical_orders
+  catalogId         String    @map("catalog_id") @db.Uuid
+  diagnosisId       String?   @map("diagnosis_id") @db.Uuid        // plugin_dental.diagnoses
+  planItemId        String?   @map("plan_item_id") @db.Uuid
+  appointmentId     String?   @map("appointment_id") @db.Uuid
+
+  code              String    @db.VarChar(20)
+  name              String    @db.VarChar(200)
+  teeth             Int[]     @db.SmallInt
+  surfaces          String    @default("") @db.VarChar(7)
+  quadrant          Int?      @db.SmallInt
+  arch              String?   @db.VarChar(10)
+  status            String    @default("ordered") @db.VarChar(20) // ordered | completed | cancelled
+  notes             String?   @db.Text
+  performedBy       String?   @map("performed_by") @db.Uuid       // staff id
+
+  completedAt       DateTime? @map("completed_at") @db.Timestamptz(6)
+  completedBy       String?   @map("completed_by") @db.Uuid
+  completionNotes   String?   @map("completion_notes") @db.Text
+  chartEntryIds     String[]  @default([]) @map("chart_entry_ids") @db.Uuid
+  orderSynced       Boolean   @default(false) @map("order_synced") // core order marked completed/cancelled
+  chargeId          String?   @map("charge_id") @db.Uuid           // rcm charges.id
+  chargeStatus      String    @default("not_posted") @map("charge_status") @db.VarChar(20) // not_posted | posting | posted | failed
+  chargeError       String?   @map("charge_error") @db.Text
+  chargeAmountMinor Int?      @map("charge_amount_minor")
+  chargeCurrency    String?   @map("charge_currency") @db.VarChar(3)
+  chargedAt         DateTime? @map("charged_at") @db.Timestamptz(6)
+
+  createdBy         String?   @map("created_by") @db.Uuid
+  updatedBy         String?   @map("updated_by") @db.Uuid
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  materials         DentalMaterialUsage[]
+  canals            DentalEndoCanal[]
+
+  @@index([tenantId, patientId, createdAt])
+  @@index([tenantId, encounterId])
+  @@index([tenantId, status])
+  @@map("procedures")
+  @@schema("plugin_dental")
+}
+
+/// A material, implant or graft used in a procedure, with lot/serial for recalls.
+model DentalMaterialUsage {
+  id           String    @id @default(uuid()) @db.Uuid
+  tenantId     String    @map("tenant_id") @db.Uuid
+  procedureId  String    @map("procedure_id") @db.Uuid
+  patientId    String    @map("patient_id") @db.Uuid
+
+  kind         String    @db.VarChar(30)
+  manufacturer String?   @db.VarChar(200)
+  product      String    @db.VarChar(200)
+  lotNumber    String?   @map("lot_number") @db.VarChar(100)
+  serialNumber String?   @map("serial_number") @db.VarChar(100)
+  expiryDate   DateTime? @map("expiry_date") @db.Date
+  tooth        Int?      @db.SmallInt
+  notes        String?   @db.Text
+
+  createdBy    String?   @map("created_by") @db.Uuid
+  createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  procedure    DentalProcedure @relation(fields: [procedureId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, procedureId])
+  @@index([tenantId, lotNumber])
+  @@index([tenantId, patientId])
+  @@map("material_usages")
+  @@schema("plugin_dental")
+}
+
+/// One canal of a root canal treatment.
+model DentalEndoCanal {
+  id               String   @id @default(uuid()) @db.Uuid
+  tenantId         String   @map("tenant_id") @db.Uuid
+  procedureId      String   @map("procedure_id") @db.Uuid
+
+  tooth            Int      @db.SmallInt
+  canal            String   @db.VarChar(10)
+  workingLengthMm  Decimal? @map("working_length_mm") @db.Decimal(4, 1)
+  referencePoint   String?  @map("reference_point") @db.VarChar(40)
+  masterApicalFile Int?     @map("master_apical_file") @db.SmallInt
+  taper            String?  @db.VarChar(10)
+  obturation       String?  @db.VarChar(40)
+  notes            String?  @db.Text
+
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  procedure        DentalProcedure @relation(fields: [procedureId], references: [id], onDelete: Cascade)
+
+  @@unique([procedureId, tooth, canal])
+  @@index([tenantId, procedureId])
+  @@map("endo_canals")
+  @@schema("plugin_dental")
+}
+
+// ─── Images ─────────────────────────────────────────────────────────────────
+
+/// A radiograph, photo or scan. The file is stored by core storage under
+/// plugin-dental/<tenantId>/<patientId>/ and served by core GET /files.
+model DentalImage {
+  id           String    @id @default(uuid()) @db.Uuid
+  tenantId     String    @map("tenant_id") @db.Uuid
+  patientId    String    @map("patient_id") @db.Uuid
+  encounterId  String?   @map("encounter_id") @db.Uuid
+
+  modality     String    @db.VarChar(30)
+  teeth        Int[]     @db.SmallInt
+  takenAt      DateTime  @map("taken_at") @db.Timestamptz(6)
+  filePath     String    @map("file_path") @db.VarChar(500)
+  fileName     String    @map("file_name") @db.VarChar(255)
+  mimeType     String    @map("mime_type") @db.VarChar(100)
+  sizeBytes    BigInt    @map("size_bytes")
+  doseValue    Decimal?  @map("dose_value") @db.Decimal(10, 2)
+  doseUnit     String?   @map("dose_unit") @db.VarChar(20)
+  notes        String?   @db.Text
+  status       String    @default("active") @db.VarChar(20) // active | entered_in_error
+  statusReason String?   @map("status_reason") @db.Text
+
+  uploadedBy   String?   @map("uploaded_by") @db.Uuid
+  createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@index([tenantId, patientId, takenAt])
+  @@index([tenantId, encounterId])
+  @@map("images")
+  @@schema("plugin_dental")
+}
+
+// ─── Treatment plans ────────────────────────────────────────────────────────
+
+/// A treatment plan version. Revising creates a new version (same plan_group_id,
+/// version + 1) and marks the old one superseded, so presented and declined
+/// versions stay on record. Money is in minor units.
+model DentalTreatmentPlan {
+  id                 String    @id @default(uuid()) @db.Uuid
+  tenantId           String    @map("tenant_id") @db.Uuid
+  patientId          String    @map("patient_id") @db.Uuid
+  planGroupId        String    @map("plan_group_id") @db.Uuid     // shared by all versions
+  version            Int       @default(1)
+  supersedesId       String?   @map("supersedes_id") @db.Uuid
+  encounterId        String?   @map("encounter_id") @db.Uuid      // where it was drawn up, if any
+
+  title              String    @db.VarChar(200)
+  notes              String?   @db.Text
+  status             String    @default("draft") @db.VarChar(24)
+  phases             Json      @default("[{\"phase\":1,\"name\":\"Treatment\"}]")
+  currency           String    @default("INR") @db.VarChar(3)
+  estimateStale      Boolean   @default(true) @map("estimate_stale")
+  totalMinMinor      Int       @default(0) @map("total_min_minor")
+  totalMaxMinor      Int       @default(0) @map("total_max_minor")
+  acceptedMinor      Int       @default(0) @map("accepted_minor")
+  estimatedAt        DateTime? @map("estimated_at") @db.Timestamptz(6)
+
+  approvalRequired   Boolean   @default(false) @map("approval_required")
+  submittedAt        DateTime? @map("submitted_at") @db.Timestamptz(6)
+  submittedBy        String?   @map("submitted_by") @db.Uuid
+  approvedAt         DateTime? @map("approved_at") @db.Timestamptz(6)
+  approvedBy         String?   @map("approved_by") @db.Uuid
+  presentedAt        DateTime? @map("presented_at") @db.Timestamptz(6)
+  presentedBy        String?   @map("presented_by") @db.Uuid
+  decidedAt          DateTime? @map("decided_at") @db.Timestamptz(6)
+  statusReason       String?   @map("status_reason") @db.Text
+
+  createdBy          String?   @map("created_by") @db.Uuid
+  updatedBy          String?   @map("updated_by") @db.Uuid
+  createdAt          DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  items              DentalTreatmentPlanItem[]
+  events             DentalTreatmentPlanEvent[]
+
+  @@unique([tenantId, planGroupId, version])
+  @@index([tenantId, patientId, createdAt])
+  @@index([tenantId, status])
+  @@map("treatment_plans")
+  @@schema("plugin_dental")
+}
+
+/// One proposed treatment. Items with the same alternative_group are options
+/// for the same problem; the patient accepts at most one of them.
+model DentalTreatmentPlanItem {
+  id                 String    @id @default(uuid()) @db.Uuid
+  tenantId           String    @map("tenant_id") @db.Uuid
+  planId             String    @map("plan_id") @db.Uuid
+  catalogId          String    @map("catalog_id") @db.Uuid
+  diagnosisId        String?   @map("diagnosis_id") @db.Uuid
+  procedureId        String?   @map("procedure_id") @db.Uuid     // set when ordered
+
+  code               String    @db.VarChar(20)
+  name               String    @db.VarChar(200)
+  toothScope         String    @map("tooth_scope") @db.VarChar(20)
+  teeth              Int[]     @db.SmallInt
+  surfaces           String    @default("") @db.VarChar(7)
+  quadrant           Int?      @db.SmallInt
+  arch               String?   @db.VarChar(10)
+  phase              Int       @default(1) @db.SmallInt
+  sequence           Int       @default(0)
+  urgency            String    @default("routine") @db.VarChar(12)
+  alternativeGroup   String?   @map("alternative_group") @db.VarChar(40)
+  status             String    @default("proposed") @db.VarChar(12)
+  notes              String?   @db.Text
+
+  unitPriceMinor     Int?      @map("unit_price_minor")
+  priceSource        String?   @map("price_source") @db.VarChar(20) // fee_schedule | list_price | none
+  discountMinor      Int       @default(0) @map("discount_minor")
+  decidedAt          DateTime? @map("decided_at") @db.Timestamptz(6)
+
+  createdBy          String?   @map("created_by") @db.Uuid
+  updatedBy          String?   @map("updated_by") @db.Uuid
+  createdAt          DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  plan               DentalTreatmentPlan @relation(fields: [planId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, planId])
+  @@index([tenantId, procedureId])
+  @@map("treatment_plan_items")
+  @@schema("plugin_dental")
+}
+
+/// Audit trail of a plan: every status change and patient decision.
+model DentalTreatmentPlanEvent {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @map("tenant_id") @db.Uuid
+  planId      String   @map("plan_id") @db.Uuid
+  itemId      String?  @map("item_id") @db.Uuid
+  event       String   @db.VarChar(40)
+  fromStatus  String?  @map("from_status") @db.VarChar(24)
+  toStatus    String?  @map("to_status") @db.VarChar(24)
+  reason      String?  @db.Text
+  data        Json?
+  actorId     String?  @map("actor_id") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  plan        DentalTreatmentPlan @relation(fields: [planId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, planId, createdAt])
+  @@map("treatment_plan_events")
+  @@schema("plugin_dental")
+}
+
+// ─── Consent ────────────────────────────────────────────────────────────────
+
+/// A signed dental consent: the core patient consent (patient_consent_id) plus
+/// what was signed (template version, language, procedures, content hash), who
+/// signed (patient or guardian), the witness, and the signature images.
+model DentalConsentRecord {
+  id                     String    @id @db.Uuid
+  tenantId               String    @map("tenant_id") @db.Uuid
+  patientId              String    @map("patient_id") @db.Uuid
+  patientConsentId       String?   @map("patient_consent_id") @db.Uuid   // core public.patient_consents
+  planId                 String?   @map("plan_id") @db.Uuid
+  encounterId            String?   @map("encounter_id") @db.Uuid
+
+  templateCode           String    @map("template_code") @db.VarChar(100)
+  templateVersion        Int       @map("template_version")
+  consentType            String    @map("consent_type") @db.VarChar(100)
+  language               String    @db.VarChar(5)
+  title                  String    @db.VarChar(255)
+  procedureCodes         String[]  @default([]) @map("procedure_codes")
+  contentHash            String    @map("content_hash") @db.VarChar(64)
+  photoUseConsent        Boolean   @default(false) @map("photo_use_consent")
+
+  signer                 String    @db.VarChar(10)                       // patient | guardian
+  guardianName           String?   @map("guardian_name") @db.VarChar(120)
+  guardianRelation       String?   @map("guardian_relation") @db.VarChar(40)
+  guardianIdNumber       String?   @map("guardian_id_number") @db.VarChar(60)
+  witnessStaffId         String?   @map("witness_staff_id") @db.Uuid
+  signaturePath          String    @map("signature_path") @db.Text
+  witnessSignaturePath   String?   @map("witness_signature_path") @db.Text
+
+  status                 String    @default("granted") @db.VarChar(12)  // granted | revoked
+  revokedAt              DateTime? @map("revoked_at") @db.Timestamptz(6)
+  revokedBy              String?   @map("revoked_by") @db.Uuid
+  revokeReason           String?   @map("revoke_reason") @db.Text
+
+  capturedBy             String?   @map("captured_by") @db.Uuid
+  capturedAt             DateTime  @default(now()) @map("captured_at") @db.Timestamptz(6)
+  updatedAt              DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@index([tenantId, patientId, capturedAt])
+  @@index([tenantId, planId])
+  @@map("consent_records")
+  @@schema("plugin_dental")
+}
+
+// ─── Prescriptions ──────────────────────────────────────────────────────────
+
+/// A ready-made dental prescription (e.g. "Post-extraction analgesia"). `items`
+/// is a JSON list of drug lines: { medicationCode?, drugName, genericName?,
+/// dosage, route, frequency, duration?, quantity?, instructions? }.
+model DentalRxTemplate {
+  id               String   @id @default(uuid()) @db.Uuid
+  tenantId         String   @map("tenant_id") @db.Uuid
+  code             String   @db.VarChar(40)
+  name             String   @db.VarChar(150)
+  indication       String?  @db.Text
+  items            Json     @db.JsonB
+  instructionCodes String[] @default([]) @map("instruction_codes")
+  active           Boolean  @default(true)
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@unique([tenantId, code])
+  @@map("rx_templates")
+  @@schema("plugin_dental")
+}
+
+/// Patient instructions (post-extraction care, after a filling, …) with a
+/// translation per language: { en: { title, body }, ar: {…}, hi: {…}, ml: {…} }.
+model DentalInstructionTemplate {
+  id           String   @id @default(uuid()) @db.Uuid
+  tenantId     String   @map("tenant_id") @db.Uuid
+  code         String   @db.VarChar(40)
+  category     String   @db.VarChar(30)        // post_op | medication | hygiene | appliance
+  translations Json     @db.JsonB
+  active       Boolean  @default(true)
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@unique([tenantId, code])
+  @@map("instruction_templates")
+  @@schema("plugin_dental")
+}
+
+/// A prescription issued from the dental module. The drug lines live in core
+/// (public.prescriptions + prescription_orders, which the pharmacy queue reads);
+/// this row keeps the template, the safety warnings shown and acknowledged, and
+/// the patient instructions given.
+model DentalRxIssue {
+  id                   String   @id @db.Uuid
+  tenantId             String   @map("tenant_id") @db.Uuid
+  patientId            String   @map("patient_id") @db.Uuid
+  encounterId          String   @map("encounter_id") @db.Uuid
+  prescriptionId       String?  @map("prescription_id") @db.Uuid     // core public.prescriptions
+  prescriptionNumber   String?  @map("prescription_number") @db.VarChar(40)
+  templateCode         String?  @map("template_code") @db.VarChar(40)
+  items                Json     @db.JsonB
+  warnings             Json     @default("[]") @db.JsonB
+  acknowledgedWarnings String[] @default([]) @map("acknowledged_warnings")
+  instructionCodes     String[] @default([]) @map("instruction_codes")
+  language             String   @default("en") @db.VarChar(5)
+  prescriberStaffId    String   @map("prescriber_staff_id") @db.Uuid
+  notes                String?  @db.Text
+  issuedBy             String?  @map("issued_by") @db.Uuid
+  issuedAt             DateTime @default(now()) @map("issued_at") @db.Timestamptz(6)
+
+  @@index([tenantId, patientId, issuedAt])
+  @@index([tenantId, encounterId])
+  @@map("rx_issues")
+  @@schema("plugin_dental")
+}
+
+// ─── Lab cases ──────────────────────────────────────────────────────────────
+
+model DentalLabVendor {
+  id             String   @id @default(uuid()) @db.Uuid
+  tenantId       String   @map("tenant_id") @db.Uuid
+  name           String   @db.VarChar(150)
+  contactName    String?  @map("contact_name") @db.VarChar(120)
+  phone          String?  @db.VarChar(40)
+  email          String?  @db.VarChar(150)
+  address        String?  @db.Text
+  turnaroundDays Int      @default(7) @map("turnaround_days") @db.SmallInt
+  active         Boolean  @default(true)
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  cases          DentalLabCase[]
+
+  @@unique([tenantId, name])
+  @@map("lab_vendors")
+  @@schema("plugin_dental")
+}
+
+/// Work sent to a dental laboratory (crown, bridge, denture, …):
+/// draft → sent → received → (tried_in) → fitted, or remake / cancelled.
+model DentalLabCase {
+  id              String    @id @default(uuid()) @db.Uuid
+  tenantId        String    @map("tenant_id") @db.Uuid
+  caseNumber      String    @map("case_number") @db.VarChar(20)
+  patientId       String    @map("patient_id") @db.Uuid
+  encounterId     String?   @map("encounter_id") @db.Uuid
+  procedureId     String?   @map("procedure_id") @db.Uuid          // plugin_dental.procedures
+  vendorId        String    @map("vendor_id") @db.Uuid
+  remakeOfId      String?   @map("remake_of_id") @db.Uuid
+
+  workType        String    @map("work_type") @db.VarChar(30)
+  teeth           Int[]     @db.SmallInt
+  shade           String?   @db.VarChar(10)
+  material        String?   @db.VarChar(40)
+  instructions    String?   @db.Text
+  dueDate         DateTime? @map("due_date") @db.Date
+
+  status          String    @default("draft") @db.VarChar(20)
+  statusReason    String?   @map("status_reason") @db.Text
+  sentAt          DateTime? @map("sent_at") @db.Timestamptz(6)
+  receivedAt      DateTime? @map("received_at") @db.Timestamptz(6)
+  triedInAt       DateTime? @map("tried_in_at") @db.Timestamptz(6)
+  fittedAt        DateTime? @map("fitted_at") @db.Timestamptz(6)
+
+  labFeeMinor     Int       @default(0) @map("lab_fee_minor")
+  currency        String    @default("INR") @db.VarChar(3)
+  chargeId        String?   @map("charge_id") @db.Uuid
+  chargeStatus    String    @default("not_posted") @map("charge_status") @db.VarChar(20)
+  chargeError     String?   @map("charge_error") @db.Text
+
+  createdBy       String?   @map("created_by") @db.Uuid
+  updatedBy       String?   @map("updated_by") @db.Uuid
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  vendor          DentalLabVendor     @relation(fields: [vendorId], references: [id])
+  events          DentalLabCaseEvent[]
+
+  @@unique([tenantId, caseNumber])
+  @@index([tenantId, patientId, createdAt])
+  @@index([tenantId, status, dueDate])
+  @@map("lab_cases")
+  @@schema("plugin_dental")
+}
+
+model DentalLabCaseEvent {
+  id         String   @id @default(uuid()) @db.Uuid
+  tenantId   String   @map("tenant_id") @db.Uuid
+  caseId     String   @map("case_id") @db.Uuid
+  event      String   @db.VarChar(30)
+  fromStatus String?  @map("from_status") @db.VarChar(20)
+  toStatus   String?  @map("to_status") @db.VarChar(20)
+  reason     String?  @db.Text
+  actorId    String?  @map("actor_id") @db.Uuid
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  labCase    DentalLabCase @relation(fields: [caseId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, caseId, createdAt])
+  @@map("lab_case_events")
+  @@schema("plugin_dental")
+}
+
+// ─── Chairs and scheduling ──────────────────────────────────────────────────
+
+/// A dental chair: an overlay on a Foundation space (space_type `dental_chair`).
+/// Bookings, blocks and working hours live in core scheduling against the space.
+model DentalChairConfig {
+  id                    String   @id @default(uuid()) @db.Uuid
+  tenantId              String   @map("tenant_id") @db.Uuid
+  facilityId            String   @map("facility_id") @db.Uuid
+  spaceId               String   @map("space_id") @db.Uuid          // foundation spaces.id
+  name                  String   @db.VarChar(100)                    // copy of the space name for the board
+  code                  String?  @db.VarChar(30)
+  color                 String?  @db.VarChar(20)
+  sortOrder             Int      @default(0) @map("sort_order")
+  defaultCleanupMinutes Int?     @map("default_cleanup_minutes")
+  capabilities          String[] @default([])                        // e.g. surgery, imaging, pedo
+  active                Boolean  @default(true)
+  createdAt             DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt             DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@unique([tenantId, spaceId])
+  @@index([tenantId, facilityId, active])
+  @@map("chair_configs")
+  @@schema("plugin_dental")
+}
+
+/// What the plugin knows about a core appointment booked as a dental visit.
+model DentalAppointmentMeta {
+  id               String    @id @default(uuid()) @db.Uuid
+  tenantId         String    @map("tenant_id") @db.Uuid
+  appointmentId    String    @map("appointment_id") @db.Uuid       // core appointments.id
+  patientId        String    @map("patient_id") @db.Uuid
+  facilityId       String    @map("facility_id") @db.Uuid
+  chairSpaceId     String    @map("chair_space_id") @db.Uuid
+  dentistStaffId   String    @map("dentist_staff_id") @db.Uuid
+  dentistName      String?   @map("dentist_name") @db.VarChar(150)
+  assistantStaffId String?   @map("assistant_staff_id") @db.Uuid
+  assistantName    String?   @map("assistant_name") @db.VarChar(150)
+  visitType        String    @default("dental_visit") @map("visit_type") @db.VarChar(30)
+  procedureCodes   String[]  @default([]) @map("procedure_codes")
+  planItemIds      String[]  @default([]) @map("plan_item_ids") @db.Uuid
+  prepMinutes      Int       @default(0) @map("prep_minutes")
+  procedureMinutes Int       @map("procedure_minutes")
+  cleanupMinutes   Int       @default(0) @map("cleanup_minutes")
+  startTime        DateTime  @map("start_time") @db.Timestamptz(6)
+  endTime          DateTime  @map("end_time") @db.Timestamptz(6)
+  emergency        Boolean   @default(false)
+  holdId           String?   @map("hold_id") @db.Uuid
+  waitlistEntryId  String?   @map("waitlist_entry_id") @db.Uuid
+  recallId         String?   @map("recall_id") @db.Uuid
+  encounterId      String?   @map("encounter_id") @db.Uuid          // set when the visit starts
+  notes            String?   @db.Text
+  createdBy        String?   @map("created_by") @db.Uuid
+  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@unique([tenantId, appointmentId])
+  @@index([tenantId, facilityId, startTime])
+  @@index([tenantId, patientId, startTime])
+  @@map("appointment_meta")
+  @@schema("plugin_dental")
+}
+
+/// Chair time kept free for emergencies, backed by a core resource block.
+model DentalEmergencyHold {
+  id              String   @id @default(uuid()) @db.Uuid
+  tenantId        String   @map("tenant_id") @db.Uuid
+  facilityId      String   @map("facility_id") @db.Uuid
+  chairSpaceId    String   @map("chair_space_id") @db.Uuid
+  dentistStaffId  String?  @map("dentist_staff_id") @db.Uuid
+  startTime       DateTime @map("start_time") @db.Timestamptz(6)
+  endTime         DateTime @map("end_time") @db.Timestamptz(6)
+  releaseAt       DateTime @map("release_at") @db.Timestamptz(6)
+  resourceBlockId String?  @map("resource_block_id") @db.Uuid        // core resource_blocks.id
+  status          String   @default("held") @db.VarChar(20)          // held | used | released | cancelled
+  appointmentId   String?  @map("appointment_id") @db.Uuid
+  notes           String?  @db.Text
+  createdBy       String?  @map("created_by") @db.Uuid
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@index([tenantId, facilityId, startTime])
+  @@map("emergency_holds")
+  @@schema("plugin_dental")
+}
+
+model DentalWaitlistEntry {
+  id               String    @id @default(uuid()) @db.Uuid
+  tenantId         String    @map("tenant_id") @db.Uuid
+  facilityId       String    @map("facility_id") @db.Uuid
+  patientId        String    @map("patient_id") @db.Uuid
+  dentistStaffId   String?   @map("dentist_staff_id") @db.Uuid
+  procedureCodes   String[]  @default([]) @map("procedure_codes")
+  durationMinutes  Int?      @map("duration_minutes")
+  earliestDate     DateTime? @map("earliest_date") @db.Date
+  latestDate       DateTime? @map("latest_date") @db.Date
+  dayParts         String[]  @default([]) @map("day_parts")
+  priority         String    @default("routine") @db.VarChar(10)
+  status           String    @default("waiting") @db.VarChar(20)      // waiting | offered | booked | removed
+  statusReason     String?   @map("status_reason") @db.Text
+  appointmentId    String?   @map("appointment_id") @db.Uuid
+  notes            String?   @db.Text
+  createdBy        String?   @map("created_by") @db.Uuid
+  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@index([tenantId, facilityId, status, priority])
+  @@index([tenantId, patientId])
+  @@map("waitlist_entries")
+  @@schema("plugin_dental")
+}
+
+model DentalRecall {
+  id                String    @id @default(uuid()) @db.Uuid
+  tenantId          String    @map("tenant_id") @db.Uuid
+  patientId         String    @map("patient_id") @db.Uuid
+  kind              String    @db.VarChar(30)
+  dueDate           DateTime  @map("due_date") @db.Date
+  status            String    @default("due") @db.VarChar(20)        // due | booked | completed | cancelled
+  intervalMonths    Int?      @map("interval_months")
+  sourceProcedureId String?   @map("source_procedure_id") @db.Uuid
+  appointmentId     String?   @map("appointment_id") @db.Uuid
+  closedReason      String?   @map("closed_reason") @db.Text
+  notes             String?   @db.Text
+  lastContactAt     DateTime? @map("last_contact_at") @db.Timestamptz(6)
+  contactCount      Int       @default(0) @map("contact_count")
+  createdBy         String?   @map("created_by") @db.Uuid
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  contacts          DentalRecallContact[]
+
+  @@index([tenantId, status, dueDate])
+  @@index([tenantId, patientId])
+  @@map("recalls")
+  @@schema("plugin_dental")
+}
+
+model DentalRecallContact {
+  id        String   @id @default(uuid()) @db.Uuid
+  tenantId  String   @map("tenant_id") @db.Uuid
+  recallId  String   @map("recall_id") @db.Uuid
+  method    String   @db.VarChar(20)
+  outcome   String   @db.VarChar(30)
+  note      String?  @db.Text
+  actorId   String?  @map("actor_id") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  recall    DentalRecall @relation(fields: [recallId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, recallId, createdAt])
+  @@map("recall_contacts")
+  @@schema("plugin_dental")
+}

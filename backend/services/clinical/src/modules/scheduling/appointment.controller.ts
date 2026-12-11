@@ -9,8 +9,10 @@ import {
   Get,
   Post,
   Put,
+  Patch,
   Delete,
   Body,
+  ForbiddenException,
   Param,
   Query,
   Req,
@@ -24,6 +26,7 @@ import {
   AllocateResourceDto,
   RescheduleAppointmentDto,
   CancelAppointmentDto,
+  UpdateAppointmentStatusDto,
   CreateAppointmentSeriesDto,
   CancelAppointmentSeriesDto,
   GetPatientAppointmentsDto,
@@ -36,6 +39,7 @@ import {
   APPOINTMENT_UPDATE,
   APPOINTMENT_CANCEL,
   APPOINTMENT_RESCHEDULE,
+  APPOINTMENT_CHECKIN,
 } from '@zeal/contracts';
 
 @Controller('scheduling/appointments')
@@ -119,6 +123,38 @@ export class AppointmentController {
     };
 
     return this.appointmentService.cancelAppointment(payload, context);
+  }
+
+  /**
+   * PATCH /scheduling/appointments/:id/status - Move an appointment through
+   * its visit lifecycle (confirmed, checked_in, in_progress, completed,
+   * no_show). Front desk staff typically hold appointment.checkin and
+   * clinicians appointment.update, so either permission is accepted.
+   */
+  @Patch(':id/status')
+  @Permissions(APPOINTMENT_READ)
+  async updateAppointmentStatus(
+    @Param('id') appointmentId: string,
+    @Body() dto: UpdateAppointmentStatusDto,
+    @Req() req: any
+  ) {
+    const permissions: string[] = req.user?.permissions ?? [];
+    if (!permissions.includes(APPOINTMENT_CHECKIN) && !permissions.includes(APPOINTMENT_UPDATE)) {
+      throw new ForbiddenException(
+        `Requires ${APPOINTMENT_CHECKIN} or ${APPOINTMENT_UPDATE} permission`
+      );
+    }
+
+    const context = this.getContext(req);
+    return this.appointmentService.updateAppointmentStatus(
+      appointmentId,
+      {
+        status: dto.status,
+        ...(dto.reason ? { reason: dto.reason } : {}),
+        ...(dto.linkedEncounterId ? { linkedEncounterId: dto.linkedEncounterId } : {}),
+      },
+      context
+    );
   }
 
   // ========================================

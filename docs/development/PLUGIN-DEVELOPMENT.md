@@ -206,25 +206,56 @@ This applies to **all** UUID parameters in every clause — WHERE comparisons, I
 
 **Alternative:** Use `$queryRaw` with template literal syntax. Template literal parameters are sent with OID 0 (unknown), which PostgreSQL coerces from context — no explicit `::uuid` casts needed. See [Prisma docs on queryRawUnsafe vs queryRaw](https://www.prisma.io/docs/orm/prisma-client/using-raw-sql/raw-queries).
 
-### Event Handling
+### Encounter Types
 
-Subscribe to core lifecycle events:
+A plugin can add its own encounter types in `onPluginInit`:
 
 ```typescript
-import { Injectable } from '@nestjs/common';
-import { OnEvent } from '@nestjs/event-emitter';
-import { PLUGIN_EVENTS, EncounterCreatedEvent } from '@athma/plugin-sdk';
-
-@Injectable()
-export class MySpecialtyEventHandler {
-  @OnEvent(PLUGIN_EVENTS.ENCOUNTER_CREATED)
-  async handleEncounterCreated(event: EncounterCreatedEvent) {
-    if (event.encounterType === 'my_specialty_consult') {
-      // Initialize specialty-specific data
-    }
-  }
-}
+context.extensionRegistry.registerEncounterType({
+  code: 'my_specialty_consult',   // must match ^[a-z][a-z0-9_]{1,49}$
+  display: 'My Specialty Consultation',
+  encounterClass: 'AMB',
+  pluginId: context.pluginId,
+});
 ```
+
+`POST /api/v1/encounters` accepts an optional `encounterType`. Clinical checks it against the
+built-in types (`outpatient`, `inpatient`, `inpatient_admission`, `emergency`, `daycare`,
+`telehealth`) plus every type registered by a loaded plugin, and returns 400 for anything else.
+When it is omitted the encounter keeps its default type. The registry is per process, not per
+tenant: a type is accepted as soon as the plugin is loaded, whether or not the tenant has
+activated the plugin.
+
+### Writing to Core Data
+
+Read core tables with raw SQL when you need to join them to plugin data. **Write** core records
+(encounters, orders, diagnoses, appointments, consents, charges) through the core HTTP APIs,
+forwarding the caller's `Authorization`, `x-tenant-id` and `x-facility-id` headers. That keeps
+core validation, permission checks and scheduling conflict checks in force. Do not import core
+service classes; `scripts/check-boundaries.mjs` enforces this.
+
+The dental plugin's `backend/src/common/core-api.client.ts` (`CoreApiClient`) is a small
+reference client: it calls the host service on `127.0.0.1:$PORT`, forwards those headers,
+unwraps `{ success, data }`, passes core 4xx errors through unchanged and turns network errors
+and 5xx into 502. `rcm()` makes the same kind of call to the RCM service (`RCM_SERVICE_URL`,
+default `http://localhost:3012`); errors name the service they came from. Two consequences of
+this write path:
+
+- The caller needs the **core** permission as well as the plugin one (for example
+  `clinical_order.create` to order a dental procedure). Grant both in the plugin's RBAC seed.
+- The core write and the plugin's own insert are not one transaction. Call core first, then
+  insert; if the insert fails, undo the core record (cancel the order, delete the diagnosis).
+- Core and RCM create endpoints take no idempotency key, so a retry after a timeout can create a
+  second record. Mark your row as in progress before the call (so a parallel request is
+  refused), and before creating, look for a record you already made by a source id you control
+  (dental billing searches RCM charges by `sourceId` and adopts a match).
+
+### Event Handling
+
+> **Not available yet.** `@athma/plugin-sdk` exports `PLUGIN_EVENTS` constants and event payload
+> types, but core services never emit these events, so an `@OnEvent(PLUGIN_EVENTS.*)` handler is
+> never called. Until core emits them, trigger plugin work from your own endpoints (for example,
+> the plugin calls core and then records its own data in the same request).
 
 ## Frontend Development
 
@@ -287,15 +318,47 @@ export function useRecords() {
 
 ### Extension Slots
 
-Plugins can extend the encounter charting UI:
+Keep one copy of the plugin frontend, in `frontend/src/plugins/<id>/`, and register it with an
+import in `frontend/src/plugins/index.ts`.
+
+| Manifest field | Where it renders | Props |
+|---|---|---|
+| `encounterExtensions.chartingPanels` | Encounter charting page (`/encounters/:id/charting`), between the encounter summary and the charting editor | `{ encounterId, patientId, encounterType }` |
+| `encounterExtensions.encounterSidebarWidgets` | Encounter detail page (`/encounters/:id`), below the header | `{ encounterId, patientId }` |
+| `patientExtensions.tabs` | Patient detail page (`/patients/:patientId`), as extra tabs next to **Overview** | `{ patientId }` |
 
 ```typescript
 encounterExtensions: {
   chartingPanels: [MySummaryPanel],
 },
+patientExtensions: {
+  tabs: [{
+    key: 'my-specialty',            // used in the URL: ?tab=my-specialty
+    label: 'mySpecialty.tab',       // translation key when labelIsKey is true
+    labelIsKey: true,
+    icon: 'Stethoscope',
+    requiredPermission: 'my_specialty.record.read',
+    order: 50,                      // lower sorts first; default 100
+    component: MySpecialtyPatientTab,
+  }],
+},
 ```
 
-Your panel component receives `{ encounterId, patientId, encounterType }` props.
+- Each slot is wrapped in an error boundary and `Suspense`, so a failing plugin component does not
+  break the host page.
+- A panel or tab shows only when the plugin's `featureFlag` is on for the tenant. A tab with
+  `requiredPermission` shows only when the user's token carries that permission. This is a display
+  rule only; the plugin API must still enforce permissions.
+- Charting panels render for every encounter type. Check `encounterType` in the component and
+  return `null` for types the plugin does not handle.
+- With no plugin tabs the patient page shows no tab bar, so it looks the same as before.
+
+### Encounter Forms
+
+A Form Master bundle can limit itself to some encounter types with
+`applicability.encounterTypes` (see [FORM-MASTER-API-ENDPOINTS.md](../api/FORM-MASTER-API-ENDPOINTS.md)).
+The encounter forms drawer hides those forms on encounters of other types, so specialty exam
+forms appear only on that specialty's encounters.
 
 ### Icon Names
 
@@ -446,6 +509,9 @@ curl -X PUT http://localhost:3010/api/v1/plugins/my-specialty/activate \
   -d '{"tenantId": "<tenant-uuid>"}'
 ```
 
+`tenantId` in the body accepts any UUID-shaped id, including the seeded demo tenant
+`11111111-1111-1111-1111-111111111111`.
+
 This upserts a `PluginActivation` row — **the source of truth for API
 enforcement** (`PluginGuard` checks it via Foundation's internal activation
 endpoint, cached for 60s) — and derives `feature.nav.my-specialty = true` in
@@ -563,7 +629,7 @@ Your plugin automatically inherits athma-ce's three-layer tenant isolation:
 - [ ] All queries filter by `tenantId`
 - [ ] Controllers use `@Permissions()` decorator
 - [ ] Prisma schema only targets `plugin_{id}` schema
-- [ ] No raw SQL references to core schema tables
+- [ ] Raw SQL against core tables is read-only and tenant-filtered; core writes go through core HTTP APIs
 - [ ] No secrets or credentials in manifest or code
 - [ ] Input validation on all endpoints
 
@@ -577,6 +643,8 @@ Your plugin automatically inherits athma-ce's three-layer tenant isolation:
 | Sidebar section not showing | Feature flag not enabled for tenant | Activate the plugin via `PUT /plugins/:id/activate` with the tenant ID |
 | 403 `Plugin '<id>' is not enabled for this tenant` on **every** plugin endpoint, but `plugin_activations` shows `is_enabled = true` | `INTERNAL_API_KEY` is unset in the plugin-hosting service, so `PluginGuard` cannot reach Foundation's activation endpoint and fails closed | Set the same `INTERNAL_API_KEY` in both that service's and Foundation's `.env.local`, then restart both. The clinical log shows `INTERNAL_API_KEY not configured — plugin activation checks fail closed` |
 | 403 on plugin API endpoints | Plugin not activated or permissions not assigned | Check tenant activation and role permissions |
+| A change to plugin backend code has no effect | The host service loads plugin modules once at startup; its dev watcher does not watch `plugins/` | Restart the host service (e.g. `npm run dev --workspace=@zeal/clinical`) |
+| An image fetched with auth headers does not show (`violates ... "img-src 'self' data:"`) | The frontend CSP in `frontend/next.config.mjs` allows `data:` images but not `blob:` | Read the blob into a `data:` URL with `FileReader.readAsDataURL` (see dental `useImageFile`); blob URLs are still fine for download links |
 | Database errors (relation does not exist) | Plugin schema or tables not created | Run `CREATE SCHEMA` and `prisma db push` for the plugin |
 | Module import errors (`Cannot find module`) | Path alias not configured | Ensure `@athma/plugin-sdk` is mapped in the clinical service's `tsconfig.json` |
 | `PluginRegistry` version/description/permission count stale after a version bump | `install` writes the snapshot once and refuses to re-run; re-sync happens via the host service's load-status report | Restart the host service. If it stays stale, check its log for `Foundation rejected the load-status report` — a manifest that violates `PLUGIN_MANIFEST_SCHEMA` still loads locally but is refused by Foundation (e.g. a `configKeys[].key` must match `^[a-z][a-z0-9_.]*$`, so camelCase keys fail) |
@@ -595,3 +663,5 @@ See `plugins/oncology/` for a complete reference plugin with:
 - English and Arabic translations
 
 See [ONCOLOGY-PLUGIN.md](../features/oncology/ONCOLOGY-PLUGIN.md) for detailed feature documentation and [ONCOLOGY-API-ENDPOINTS.md](../api/ONCOLOGY-API-ENDPOINTS.md) for the full API reference.
+
+`plugins/dental/` is a second, newer example that follows the rules on this page: one frontend copy, a patient-page tab, plugin encounter types, core reads collected in one file and checked at start-up, and a seed gated on its schema in `seed/run-seeds.sh` (`PLUGIN_SCHEMA_FILES`). See [DENTAL-PLUGIN.md](../features/dental/DENTAL-PLUGIN.md).

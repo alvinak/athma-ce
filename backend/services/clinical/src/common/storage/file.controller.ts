@@ -26,6 +26,16 @@ export class FileController {
       throw new NotFoundException('File not found');
     }
 
+    // Tenant isolation: stored files follow the `<area>/<tenantId>/...`
+    // convention (see StorageService.upload). Only serve files whose tenant
+    // segment matches the caller's tenant; anything else is a 404 so the
+    // existence of other tenants' files is not revealed.
+    const tenantId: string | undefined = (req as any).context?.tenantId;
+    const segments = normalized.split(path.sep).filter(Boolean);
+    if (!tenantId || segments.length < 3 || segments[1] !== tenantId) {
+      throw new NotFoundException('File not found');
+    }
+
     const absolutePath = this.storageService.getAbsolutePath(normalized);
 
     if (!fs.existsSync(absolutePath) || fs.statSync(absolutePath).isDirectory()) {

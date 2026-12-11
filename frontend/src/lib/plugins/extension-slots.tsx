@@ -1,9 +1,11 @@
 'use client';
 
-import React, { Suspense } from 'react';
+import React, { Suspense, useMemo } from 'react';
 import { pluginRegistry } from './plugin-registry';
 import { useNavFeatureFlags } from '@/modules/foundation/hooks/use-nav-feature-flags';
-import type { ChartingPanelProps, EncounterWidgetProps } from './types';
+import { getSession } from '@/lib/api/client';
+import { decodeAccessToken } from '@/lib/auth/tokens';
+import type { ChartingPanelProps, EncounterWidgetProps, PluginPatientTab } from './types';
 
 function PluginErrorBoundaryFallback({ pluginId }: { pluginId: string }) {
   return (
@@ -83,6 +85,51 @@ export function PluginEncounterWidgetSlot({
         ),
       )}
     </>
+  );
+}
+
+export interface ResolvedPatientTab extends PluginPatientTab {
+  pluginId: string;
+}
+
+/**
+ * Patient-profile tabs contributed by active plugins: feature flag on and,
+ * when a tab declares `requiredPermission`, the user's token carries it.
+ */
+export function usePluginPatientTabs(): { tabs: ResolvedPatientTab[]; isLoading: boolean } {
+  const { flags, isLoading } = useNavFeatureFlags();
+
+  const tabs = useMemo(() => {
+    if (isLoading) return [];
+    const permissions = decodeAccessToken(getSession().accessToken)?.permissions ?? [];
+    return pluginRegistry
+      .getAll()
+      .filter((plugin) => flags[plugin.featureFlag] === true)
+      .flatMap((plugin) =>
+        (plugin.patientExtensions?.tabs ?? []).map((tab) => ({ ...tab, pluginId: plugin.id })),
+      )
+      .filter((tab) => !tab.requiredPermission || permissions.includes(tab.requiredPermission))
+      .sort((a, b) => (a.order ?? 100) - (b.order ?? 100));
+  }, [flags, isLoading]);
+
+  return { tabs, isLoading };
+}
+
+/** Renders one plugin patient tab, isolated by Suspense and an error boundary. */
+export function PluginPatientTabContent({
+  tab,
+  patientId,
+}: {
+  tab: ResolvedPatientTab;
+  patientId: string;
+}) {
+  const Component = tab.component;
+  return (
+    <Suspense fallback={null}>
+      <ErrorBoundary fallback={<PluginErrorBoundaryFallback pluginId={tab.pluginId} />}>
+        <Component patientId={patientId} />
+      </ErrorBoundary>
+    </Suspense>
   );
 }
 

@@ -172,7 +172,7 @@ export class AvailabilityService {
         tenantId: context.tenantId,
         resourceType,
         resourceId,
-        status: { in: ['allocated', 'confirmed', 'in_use'] },
+        status: { in: ['allocated', 'confirmed', 'in_use', 'completed'] },
         startTime: { lte: endOfDay },
         endTime: { gte: startOfDay },
       },
@@ -183,7 +183,7 @@ export class AvailabilityService {
             where: {
               tenantId: context.tenantId,
               ...(resourceType === 'staff' ? { staffId: resourceId } : { spaceId: resourceId }),
-              status: { not: 'cancelled' },
+              status: { notIn: ['cancelled', 'no_show'] },
               startTime: { lte: endOfDay },
               endTime: { gte: startOfDay },
             },
@@ -436,18 +436,24 @@ export class AvailabilityService {
     }
 
     // 3. Check existing appointments
+    // excludeAppointmentId keeps a rescheduled appointment from conflicting
+    // with its own (not yet moved) resource allocations.
     const existingAppointments = await this.prisma.appointmentResource.findMany({
       where: {
         tenantId: context.tenantId,
         resourceType,
         resourceId,
-        status: { in: ['allocated', 'confirmed', 'in_use'] },
+        ...(options?.excludeAppointmentId ? { appointmentId: { not: options.excludeAppointmentId } } : {}),
         OR: [
           {
+            status: { in: ['allocated', 'confirmed', 'in_use'] },
             startTime: { lte: effectiveEnd },
             endTime: { gte: effectiveStart },
           },
           {
+            // A completed visit still blocks its cleanup window (e.g. chair
+            // sterilisation), which is re-anchored to the actual end time.
+            status: { in: ['allocated', 'confirmed', 'in_use', 'completed'] },
             preparationStart: { not: null, lte: effectiveEnd },
             cleanupEnd: { not: null, gte: effectiveStart },
           },
@@ -460,7 +466,7 @@ export class AvailabilityService {
             where: {
               tenantId: context.tenantId,
               ...(resourceType === 'staff' ? { staffId: resourceId } : { spaceId: resourceId }),
-              status: { not: 'cancelled' },
+              status: { notIn: ['cancelled', 'no_show'] },
               ...(options?.excludeAppointmentId ? { id: { not: options.excludeAppointmentId } } : {}),
               startTime: { lte: effectiveEnd },
               endTime: { gte: effectiveStart },

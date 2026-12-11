@@ -22,6 +22,7 @@ import {
 import { useToast } from '@/components/ui/use-toast';
 
 import { useEncounter, useUpdateEncounterStatus } from '@/modules/clinical/hooks/use-encounters';
+import { PluginEncounterWidgetSlot } from '@/lib/plugins';
 import { EncounterStatus } from '@/modules/clinical/types/encounter';
 import { useStaff } from '@/modules/foundation/hooks/use-staff';
 import type { StaffMember } from '@/modules/foundation/types/staff';
@@ -291,6 +292,9 @@ export default function EncounterDetailPage() {
           </Select>
         </div>
       </div>
+
+      {/* Specialty plugin widgets (e.g. alert banners) */}
+      <PluginEncounterWidgetSlot encounterId={encounter.id} patientId={encounter.patientId} />
 
       <div className="grid gap-6 md:grid-cols-2">
         {/* Encounter Information */}

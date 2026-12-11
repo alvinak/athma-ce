@@ -7,6 +7,13 @@
 import { Injectable, BadRequestException, NotFoundException, ForbiddenException, Logger } from '@nestjs/common';
 import { PrismaService } from '@zeal/database-clinical';
 import { AvailabilityService } from './availability.service';
+import {
+  allowedNextStatuses,
+  canTransition,
+  resourceStatusFor,
+  shiftCleanupToActualEnd,
+  SettableAppointmentStatus,
+} from './appointment-status';
 import { RRule } from 'rrule';
 import { STANDARD_PATIENT_SELECT } from '../common/constants/patient-select.constant';
 import { PatientDisplayDto } from '@zeal/contracts';
@@ -48,6 +55,12 @@ export interface RescheduleAppointmentDto {
 export interface CancelAppointmentDto {
   appointmentId: string;
   reason?: string;
+}
+
+export interface UpdateAppointmentStatusInput {
+  status: SettableAppointmentStatus;
+  reason?: string;
+  linkedEncounterId?: string;
 }
 
 export interface CreateAppointmentSeriesDto {
@@ -564,8 +577,10 @@ export class AppointmentService {
     // Calculate duration
     const durationMs = appointment.endTime.getTime() - appointment.startTime.getTime();
     const newEndTime = dto.newEndTime || new Date(dto.newStartTime.getTime() + durationMs);
+    const timeDifference = dto.newStartTime.getTime() - appointment.startTime.getTime();
 
-    // Verify all resources are available at new time
+    // Verify all resources are available at new time. Preparation/cleanup
+    // buffers are checked at their shifted (new) position, not the old one.
     for (const resource of appointment.resources) {
       const isAvailable = await this.availabilityService.isSlotAvailable(
         resource.resourceType as 'staff' | 'equipment' | 'space',
@@ -574,8 +589,12 @@ export class AppointmentService {
         newEndTime,
         context,
         {
-          ...(resource.preparationStart ? { preparationStart: resource.preparationStart } : {}),
-          ...(resource.cleanupEnd ? { cleanupEnd: resource.cleanupEnd } : {}),
+          ...(resource.preparationStart
+            ? { preparationStart: new Date(resource.preparationStart.getTime() + timeDifference) }
+            : {}),
+          ...(resource.cleanupEnd
+            ? { cleanupEnd: new Date(resource.cleanupEnd.getTime() + timeDifference) }
+            : {}),
           excludeAppointmentId: appointment.id,
         }
       );
@@ -598,8 +617,6 @@ export class AppointmentService {
     });
 
     // Update all resource allocations
-    const timeDifference = dto.newStartTime.getTime() - appointment.startTime.getTime();
-
     for (const resource of appointment.resources) {
       await this.prisma.appointmentResource.update({
         where: { id: resource.id },
@@ -658,6 +675,76 @@ export class AppointmentService {
     });
 
     return { success: true, message: 'Appointment cancelled successfully' };
+  }
+
+  /**
+   * Move an appointment through its visit lifecycle
+   * (confirmed / checked_in / in_progress / completed / no_show).
+   * Transition rules live in ./appointment-status.ts. Resource allocations
+   * follow the appointment; on completion each resource's cleanup buffer is
+   * re-anchored to the actual end time so it keeps blocking the resource.
+   */
+  async updateAppointmentStatus(
+    appointmentId: string,
+    dto: UpdateAppointmentStatusInput,
+    context: RequestContext
+  ) {
+    const appointment = await this.prisma.appointment.findUnique({
+      where: { id: appointmentId },
+      include: { resources: true },
+    });
+
+    if (!appointment) {
+      throw new NotFoundException('Appointment not found');
+    }
+
+    if (appointment.tenantId !== context.tenantId) {
+      throw new ForbiddenException('Access denied');
+    }
+
+    if (!canTransition(appointment.status, dto.status)) {
+      const allowed = allowedNextStatuses(appointment.status);
+      throw new BadRequestException(
+        `Cannot change appointment status from '${appointment.status}' to '${dto.status}'. ` +
+          (allowed.length ? `Allowed: ${allowed.join(', ')}.` : 'No further status changes are allowed.')
+      );
+    }
+
+    const now = new Date();
+    const nextResourceStatus = resourceStatusFor(dto.status);
+
+    await this.prisma.$transaction(async (tx) => {
+      await tx.appointment.update({
+        where: { id: appointmentId },
+        data: {
+          status: dto.status,
+          ...(dto.linkedEncounterId ? { linkedEncounterId: dto.linkedEncounterId } : {}),
+          ...(dto.status === 'no_show' && dto.reason ? { cancellationReason: dto.reason } : {}),
+        },
+      });
+
+      for (const resource of appointment.resources) {
+        if (resource.status === 'cancelled') continue;
+        const timing =
+          dto.status === 'completed'
+            ? shiftCleanupToActualEnd(
+                { startTime: resource.startTime, endTime: resource.endTime, cleanupEnd: resource.cleanupEnd },
+                now
+              )
+            : undefined;
+        if (!nextResourceStatus && !timing) continue;
+        await tx.appointmentResource.update({
+          where: { id: resource.id },
+          data: {
+            ...(nextResourceStatus ? { status: nextResourceStatus } : {}),
+            ...(timing ? { endTime: timing.endTime, cleanupEnd: timing.cleanupEnd } : {}),
+            updatedBy: context.userId,
+          },
+        });
+      }
+    });
+
+    return this.getAppointmentWithResources(appointmentId, context);
   }
 
   /**

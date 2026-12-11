@@ -108,6 +108,8 @@ export interface CreateEncounterInput {
   appointmentId?: string;
   primaryStaffId: string;
   encounterClass?: EncounterClass;
+  /** Built-in type or one registered by an active plugin (e.g. dental_visit); the API rejects unknown types. */
+  encounterType?: string;
   status?: EncounterStatus;
   priority?: EncounterPriority;
   startTime: string;

@@ -4,7 +4,9 @@
  * Business logic for encounter management
  */
 
-import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, Optional } from '@nestjs/common';
+import { ExtensionPointService } from '../../common/plugins/extension-point.service';
+import { allowedEncounterTypes, isAllowedEncounterType } from './encounter-types';
 import { PrismaService } from '@zeal/database-clinical';
 import { CreateEncounterDto } from './dto/create-encounter.dto';
 import { UpdateEncounterDto } from './dto/update-encounter.dto';
@@ -21,6 +23,9 @@ export class EncounterService {
     private readonly prisma: PrismaService,
     private readonly encounterNumberGenerator: EncounterNumberGeneratorService,
     private readonly outbox: OutboxService,
+    // Global provider from PluginLoaderModule; optional so the service still
+    // works where no plugin loader is registered.
+    @Optional() private readonly extensionPoints?: ExtensionPointService,
   ) { }
 
   /**
@@ -87,6 +92,18 @@ export class EncounterService {
       }
     }
 
+    // Encounter type: built-in, or registered by a loaded specialty plugin
+    if (dto.encounterType) {
+      const pluginTypes = (this.extensionPoints?.getEncounterTypes() ?? []).map((t) => t.code);
+      if (!isAllowedEncounterType(dto.encounterType, pluginTypes)) {
+        throw new BadRequestException(
+          `Unknown encounterType '${dto.encounterType}'. Allowed: ${[
+            ...allowedEncounterTypes(pluginTypes),
+          ].join(', ')}`
+        );
+      }
+    }
+
     // Check if encounter already exists for this patient-staff combination on the same day
     const startDate = new Date(dto.startTime);
     const startOfDay = new Date(startDate);
@@ -137,6 +154,7 @@ export class EncounterService {
       encounterSource: dto.encounterSource || 'appointment',
       encounterNumber,
     };
+    if (dto.encounterType) encounterData.encounterType = dto.encounterType;
 
     // Add optional fields only if provided
     if (dto.walkInDetails) encounterData.walkInDetails = dto.walkInDetails;

@@ -24,6 +24,8 @@ import { FormMasterStatus, FormResponseStatus } from '@/modules/clinical/types/f
 interface EncounterFormsSectionProps {
   encounterId: string;
   patientId: string;
+  /** When set, forms restricted to other encounter types are hidden. */
+  encounterType?: string;
 }
 
 const STATUS_VARIANT: Record<FormResponseStatus, 'default' | 'secondary' | 'outline'> = {
@@ -37,7 +39,7 @@ const STATUS_VARIANT: Record<FormResponseStatus, 'default' | 'secondary' | 'outl
  * (with a count of responses already started) that opens a side drawer listing
  * responses for this encounter and active master forms available to fill.
  */
-export function EncounterFormsSection({ encounterId, patientId }: EncounterFormsSectionProps) {
+export function EncounterFormsSection({ encounterId, patientId, encounterType }: EncounterFormsSectionProps) {
   const router = useRouter();
   const params = useParams();
   const locale = (params.locale as string) ?? 'en';
@@ -48,7 +50,14 @@ export function EncounterFormsSection({ encounterId, patientId }: EncounterForms
   const createFormResponse = useCreateFormResponse();
 
   const respondedMasterIds = new Set((responses ?? []).map((r) => r.formMasterId));
-  const availableMasters = (formMasters ?? []).filter((fm) => !respondedMasterIds.has(fm.id));
+  const availableMasters = (formMasters ?? []).filter(
+    (fm) =>
+      !respondedMasterIds.has(fm.id) &&
+      // Forms that declare applicability only show on matching encounters
+      (!encounterType ||
+        !fm.applicableEncounterTypes ||
+        fm.applicableEncounterTypes.includes(encounterType)),
+  );
 
   const handleFill = async (formMasterId: string) => {
     try {

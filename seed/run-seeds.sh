@@ -5,20 +5,33 @@ set -euo pipefail
 CONTAINER_NAME=${CONTAINER_NAME:-zeal-postgres}
 DB_USER=${DB_USER:-zeal_user}
 
-# Seed files that write to the optional oncology plugin's schema
-# (plugin_oncology.*). That schema is created by the plugin's own
-# `db:push` (plugins/oncology/backend/prisma/schema.prisma), not by the
-# core seed flow - skipped below if it doesn't exist yet, rather than
+# Seed files that write to an optional plugin's own schema (plugin_<id>.*),
+# as "<schema>|<file>". Each schema is created by that plugin's own
+# `db:push` (plugins/<id>/backend/prisma/schema.prisma), not by the core seed
+# flow - a file is skipped below if its schema doesn't exist yet, rather than
 # aborting the rest of the clinical seed via ON_ERROR_STOP.
-ONCOLOGY_SCHEMA_FILES=(
-  "plugins/oncology/00-catalogs.sql"
-  "plugins/oncology/01-chemo-protocols.sql"
-  "plugins/oncology/10-patient-john-smith.sql"
-  "plugins/oncology/11-patient-breast.sql"
-  "plugins/oncology/12-patient-lung.sql"
-  "plugins/oncology/13-patient-prostate.sql"
-  "plugins/oncology/14-patient-lymphoma.sql"
+PLUGIN_SCHEMA_FILES=(
+  "plugin_oncology|plugins/oncology/00-catalogs.sql"
+  "plugin_oncology|plugins/oncology/01-chemo-protocols.sql"
+  "plugin_oncology|plugins/oncology/10-patient-john-smith.sql"
+  "plugin_oncology|plugins/oncology/11-patient-breast.sql"
+  "plugin_oncology|plugins/oncology/12-patient-lung.sql"
+  "plugin_oncology|plugins/oncology/13-patient-prostate.sql"
+  "plugin_oncology|plugins/oncology/14-patient-lymphoma.sql"
+  "plugin_dental|plugins/dental/10-catalog.sql"
+  "plugin_dental|plugins/dental/11-core-clinical-master.sql"
 )
+
+# Prints the plugin schema a seed file needs, or nothing.
+required_plugin_schema() {
+  local entry
+  for entry in "${PLUGIN_SCHEMA_FILES[@]}"; do
+    if [[ "${entry#*|}" == "$1" ]]; then
+      printf '%s' "${entry%%|*}"
+      return
+    fi
+  done
+}
 
 schema_exists() {
   local db_name="$1" schema_name="$2"
@@ -50,6 +63,9 @@ FOUNDATION_FILES=(
   "foundation/17-user-facilities.sql" # user facility access
   "foundation/20-clinical-configs.sql" # clinical workflow configuration defaults
   "foundation/21-demo-visitor.sql"   # read-only demo_visitor role + shared visitor account
+  "plugins/dental/00-foundation-chairs.sql" # four dental chairs (spaces of type dental_chair) in MAIN-HOSP
+  "plugins/dental/01-foundation-rbac.sql" # dental.* permissions, dental roles and their grants
+  "plugins/dental/02-foundation-staff.sql" # demo dentists, hygienist and dental assistants (staff records, no logins)
 )
 
 CLINICAL_FILES=(
@@ -84,6 +100,8 @@ CLINICAL_FILES=(
   "plugins/oncology/12-patient-lung.sql"       # NSCLC Stage IV: palliative chemo only
   "plugins/oncology/13-patient-prostate.sql"   # Prostate cancer: definitive radiation only
   "plugins/oncology/14-patient-lymphoma.sql"   # DLBCL: R-CHOP chemo + tumor board
+  "plugins/dental/10-catalog.sql"              # Dental procedure catalogue (63 local D-codes), Rx and instruction templates, demo lab vendors, chair settings
+  "plugins/dental/11-core-clinical-master.sql" # Dental ICD-10 codes, exam forms, consent templates, dental medicines, chair and staff hours
 )
 
 RCM_FILES=(
@@ -92,6 +110,7 @@ RCM_FILES=(
   "rcm/08-pharmacy-stock.sql"    # Pharmacy stock batches (15 medications + OTC items)
   "rcm/09-demo-invoices.sql"     # Invoices for clinical/27-demo-activity.sql (run the same day)
   "plugins/oncology/20-rcm-claims.sql" # Claims/preauth/denials/invoices for the 5 oncology demo patients
+  "plugins/dental/30-rcm-billing.sql"   # INTERNAL billing items for the dental D-codes and lab fees
 )
 
 PRM_FILES=(
@@ -178,20 +197,17 @@ capitalize() {
 
 display_domain=$(capitalize "$DOMAIN")
 
-plugin_oncology_ready=0
-if [[ "$DOMAIN" == "clinical" ]] && schema_exists "$DB_NAME" "plugin_oncology"; then
-  plugin_oncology_ready=1
-fi
-
 for file in "${FILES[@]}"; do
   if [[ ! -f $file ]]; then
     echo "Skipping missing file: $file"
     continue
   fi
-  if [[ "$plugin_oncology_ready" -eq 0 ]] && printf '%s\n' "${ONCOLOGY_SCHEMA_FILES[@]}" | grep -qx "$file"; then
-    echo "⚠ Skipping ${file}: requires the optional oncology plugin's 'plugin_oncology' schema, which doesn't exist yet."
+  schema=$(required_plugin_schema "$file")
+  if [[ -n "$schema" ]] && ! schema_exists "$DB_NAME" "$schema"; then
+    plugin_dir=$(dirname "$file")
+    echo "⚠ Skipping ${file}: requires the optional plugin schema '${schema}', which doesn't exist yet."
     echo "  To seed this data, first run the plugin's own migration:"
-    echo "  cd plugins/oncology && CLINICAL_DATABASE_URL=<...> npm run db:push"
+    echo "  cd ${plugin_dir} && CLINICAL_DATABASE_URL=<...> npm run db:push"
     echo ""
     continue
   fi

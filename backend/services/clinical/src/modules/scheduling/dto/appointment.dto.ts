@@ -163,6 +163,25 @@ export class CancelAppointmentDto {
   reason?: string;
 }
 
+export class UpdateAppointmentStatusDto {
+  @ApiProperty({
+    description: 'Target status. Cancellation uses POST /:id/cancel instead.',
+    enum: ['confirmed', 'checked_in', 'in_progress', 'completed', 'no_show'],
+  })
+  @IsIn(['confirmed', 'checked_in', 'in_progress', 'completed', 'no_show'])
+  status!: 'confirmed' | 'checked_in' | 'in_progress' | 'completed' | 'no_show';
+
+  @ApiPropertyOptional({ description: 'Reason or note for the change (e.g. why marked no-show)' })
+  @IsOptional()
+  @IsString()
+  reason?: string;
+
+  @ApiPropertyOptional({ description: 'Encounter created for this visit, to link to the appointment' })
+  @IsOptional()
+  @IsUUID('loose' as any)
+  linkedEncounterId?: string;
+}
+
 // ========================================
 // APPOINTMENT SERIES DTOs
 // ========================================

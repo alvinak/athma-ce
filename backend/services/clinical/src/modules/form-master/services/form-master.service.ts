@@ -81,7 +81,7 @@ export class FormMasterService {
   }
 
   async list(tenantId: string, status?: FormMasterStatus) {
-    return this.prisma.formMaster.findMany({
+    const masters = await this.prisma.formMaster.findMany({
       where: { tenantId, ...(status ? { status } : {}) },
       orderBy: [{ name: 'asc' }, { formVersion: 'desc' }],
       // Bundle can be large (schemas + translations + assets) — omit from list responses.
@@ -103,6 +103,26 @@ export class FormMasterService {
         updatedAt: true,
       },
     });
+
+    // Optional bundle.applicability.encounterTypes lets a form declare which
+    // encounter types it belongs to (e.g. dental exam forms only on dental_*
+    // encounters). Pulled with a narrow JSON query so the list stays light.
+    // null = applies to every encounter.
+    const applicability = masters.length
+      ? await this.prisma.$queryRaw<Array<{ id: string; types: unknown }>>`
+          SELECT id::text AS id, bundle->'applicability'->'encounterTypes' AS types
+          FROM form_master
+          WHERE tenant_id = ${tenantId}::uuid
+            AND id = ANY(${masters.map((m) => m.id)}::uuid[])`
+      : [];
+    const typesById = new Map(
+      applicability.map((row) => [
+        row.id,
+        Array.isArray(row.types) ? row.types.filter((t): t is string => typeof t === 'string') : null,
+      ]),
+    );
+
+    return masters.map((m) => ({ ...m, applicableEncounterTypes: typesById.get(m.id) ?? null }));
   }
 
   async findById(id: string, tenantId: string) {

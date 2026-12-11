@@ -7,6 +7,7 @@ import { Badge } from '@/components/ui/badge';
 import { Separator } from '@/components/ui/separator';
 import { SmartChartingEditor } from '@/modules/clinical/components/charting/smart-charting';
 import { EncounterFormsSection } from '@/modules/clinical/components/charting/encounter-forms-section';
+import { PluginChartingSlot } from '@/lib/plugins';
 import { useEncounter } from '@/modules/clinical/hooks/use-encounters';
 import { useTriageByEncounter } from '@/modules/clinical/hooks/use-triage';
 import type { TriageAllergy, TriageVitalSigns } from '@/modules/clinical/types/triage';
@@ -139,7 +140,11 @@ export default function ChartingPage() {
             <CardTitle>Clinical Charting</CardTitle>
             <CardDescription>Encounter #{encounter.encounterNumber}</CardDescription>
           </div>
-          <EncounterFormsSection encounterId={encounterId} patientId={encounter.patientId} />
+          <EncounterFormsSection
+            encounterId={encounterId}
+            patientId={encounter.patientId}
+            encounterType={encounter.encounterType ?? 'outpatient'}
+          />
         </CardHeader>
         <CardContent>
           <div className="flex flex-col gap-6 text-sm lg:flex-row lg:items-start lg:justify-between">
@@ -196,6 +201,13 @@ export default function ChartingPage() {
           </div>
         </CardContent>
       </Card>
+
+      {/* Specialty plugin panels (each decides from encounterType whether to render) */}
+      <PluginChartingSlot
+        encounterId={encounterId}
+        patientId={encounter.patientId}
+        encounterType={encounter.encounterType ?? 'outpatient'}
+      />
 
       <SmartChartingEditor
         encounterId={encounterId}

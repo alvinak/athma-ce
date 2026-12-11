@@ -41,6 +41,8 @@ The `ExtensionRegistryService` allows plugins to register encounter types, note 
 
 Core clinical services emit lifecycle events (`encounter.created`, `observation.created`, etc.) via `EventEmitter2`. Plugins subscribe to these events using `@OnEvent()` decorators.
 
+> **Implementation note (2026-12):** this part is not built. The SDK defines `PLUGIN_EVENTS`, but core services do not emit them. Plugins currently write core records through core HTTP APIs (forwarding the caller's auth and tenant headers) and then store their own data in the same request. See [PLUGIN-DEVELOPMENT.md](../development/PLUGIN-DEVELOPMENT.md#event-handling).
+
 #### 6. Config-Based Activation
 
 Plugin activation leverages the existing three-tier config system (instance → tenant → facility). The `feature.nav.{pluginId}` config key controls visibility and access. A `PluginGuard` enforces activation at the API level.
@@ -48,6 +50,8 @@ Plugin activation leverages the existing three-tier config system (instance → 
 #### 7. Frontend Plugin Registry
 
 The frontend uses a build-time plugin discovery pattern. Plugins register navigation sections, page components, and encounter UI extension slots. The sidebar merges plugin navigation using the existing feature flag filtering.
+
+> **Implementation note (2026-12):** the UI slots are now placed on host pages: charting panels on the encounter charting page, sidebar widgets on the encounter detail page, and a new `patientExtensions.tabs` slot that adds tabs to the patient detail page. Encounter types registered by plugins are now validated when an encounter is created. Each plugin keeps one frontend copy under `frontend/src/plugins/<id>/`. See [PLUGIN-DEVELOPMENT.md](../development/PLUGIN-DEVELOPMENT.md#extension-slots).
 
 ## Consequences
 

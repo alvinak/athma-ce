@@ -36,6 +36,14 @@ export class StorageService {
     this.logger.log(`Storage initialized: provider=${this.config.provider}, basePath=${this.config.basePath}`);
   }
 
+  /**
+   * Store a file under `subDirectory`.
+   *
+   * `subDirectory` MUST follow `<area>/<tenantId>/...` (for example
+   * `patient-documents/<tenantId>/<patientId>`). FileController serves a file
+   * only when its second path segment equals the caller's tenant, so files
+   * stored under any other layout cannot be downloaded.
+   */
   async upload(
     file: Express.Multer.File,
     subDirectory: string,

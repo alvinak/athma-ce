@@ -588,6 +588,13 @@ GRANTED → REVOKED (patient withdraws)
 | GRANTED | SUPERSEDED | New version created | isActive = false |
 | EXPIRED | GRANTED | Patient renews | New consent created |
 
+**Which consent a new one supersedes.** `POST /patients/:patientId/consents` supersedes the
+patient's active consent with the same `consentType` **and the same linked entity**
+(`linkedEntityType` + `linkedEntityId`, both null for unlinked consents). Consents linked to
+different entities, such as two procedure consents of type `surgical_procedure` for different
+procedures, stay granted side by side. Unlinked consents behave as before: a new one replaces
+the previous one of its type.
+
 ---
 
 ## Audit & Reporting

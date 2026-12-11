@@ -9,7 +9,9 @@ import {
   IsDateString,
   IsObject,
   IsString,
+  Matches,
 } from 'class-validator';
+import { ENCOUNTER_TYPE_CODE_PATTERN } from '../encounter-types';
 
 export enum EncounterClass {
   AMB = 'AMB', // Ambulatory
@@ -67,6 +69,17 @@ export class CreateEncounterDto {
   @IsEnum(EncounterClass)
   @IsOptional()
   encounterClass?: EncounterClass;
+
+  /**
+   * Built-in type (outpatient, inpatient, ...) or one registered by an active
+   * specialty plugin (e.g. dental_visit). Checked in EncounterService.
+   */
+  @IsOptional()
+  @IsString()
+  @Matches(ENCOUNTER_TYPE_CODE_PATTERN, {
+    message: 'encounterType must be a lower snake_case code such as outpatient or dental_visit',
+  })
+  encounterType?: string;
 
   @IsEnum(EncounterStatus)
   @IsOptional()

@@ -67,6 +67,15 @@ The `bundle` must contain `formCode`, `version`, `engine`, `dataSchema`, `uiSche
 
 Lists master forms for the tenant (`status` optional: `ACTIVE | ARCHIVED`). Returns metadata only — `bundle` is omitted from list responses (it can be large: schemas + translations + assets).
 
+Each item also carries `applicableEncounterTypes`, read from the bundle's
+`applicability.encounterTypes`: an array of encounter type codes, or `null` when the bundle sets
+none. The encounter charting page's "Forms" drawer hides a form whose list is set and does not
+include the encounter's type. A form with `null` shows on every encounter. Example bundle fragment:
+
+```jsonc
+"applicability": { "encounterTypes": ["dental_visit", "dental_recall"] }
+```
+
 ### `GET /form-master/:id`
 
 Fetches one master form including its full `bundle`.

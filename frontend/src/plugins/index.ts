@@ -3,3 +3,4 @@
 // Add new plugin imports here when installing plugins
 
 import './oncology';
+import './dental';

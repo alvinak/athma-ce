@@ -6,6 +6,20 @@ The athma-ce platform now includes comprehensive multi-resource scheduling capab
 
 ## Enhanced Data Model
 
+> **Accuracy note (checked against `backend/shared/database-clinical` Prisma schema, Dec 2026).**
+> This section describes the original design, not the tables as built. In the schema:
+> there are no `equipment` or `resource_conflicts` tables (conflicts are computed by
+> `AvailabilityService.detectConflicts`); `appointment_resources` has a `status`
+> (`allocated`, `confirmed`, `in_use`, `completed`, `cancelled`), not `is_confirmed`; set-up and
+> cleanup live on `appointment_resources.preparation_start` / `cleanup_end`, not on
+> `appointments`, which has `staff_id` and `space_id` rather than `primary_staff_id` /
+> `primary_space_id`. A completed resource blocks only what is left of its set-up and cleanup
+> when both fields are set. `POST /scheduling/appointments` is not transactional: a later
+> resource-allocation failure leaves the appointment row, and there is no endpoint to move or
+> remove one resource (cancel and rebook instead). The Prisma schema is the source of truth;
+> the dental plugin's use of these APIs is described in
+> [DENTAL-PLUGIN.md](../dental/DENTAL-PLUGIN.md#chair-scheduling).
+
 ### New Tables
 
 #### 1. **Equipment**
@@ -307,6 +321,49 @@ WHERE NOT EXISTS (
   )
 );
 ```
+
+## Appointment Lifecycle API
+
+Base path: `/api/v1/scheduling/appointments` (clinical service).
+
+### Status changes: `PATCH /:id/status`
+
+Moves an appointment through the visit and updates its allocated resources in the same transaction.
+
+```json
+{ "status": "checked_in", "reason": "optional", "linkedEncounterId": "optional-uuid" }
+```
+
+| From | Allowed next status |
+|---|---|
+| `scheduled` | `confirmed`, `checked_in`, `no_show` |
+| `confirmed` | `checked_in`, `no_show` |
+| `checked_in` | `in_progress`, `no_show` |
+| `in_progress` | `completed` |
+
+- Any other change returns 400 with the allowed list. Cancelling stays on `POST /:id/cancel`.
+- Needs `appointment.read` plus either `appointment.checkin` or `appointment.update`; otherwise 403.
+- `linkedEncounterId` stores the encounter started for this visit.
+- `no_show` stores `reason` as the cancellation reason.
+- Resource status follows the appointment: `confirmed` → `confirmed`, `in_progress` → `in_use`,
+  `completed` → `completed`, `no_show` → `cancelled` (the slot is freed).
+- On `completed`, each resource's end time becomes the actual completion time (never earlier than
+  its start), and the cleanup window moves with it, keeping its length. So a visit that ends early
+  frees the room or chair early, and one that runs late still gets its full cleanup time.
+
+### Rescheduling: `PUT /:id/reschedule`
+
+Body: `newStartTime`, `newEndTime`, optional `reason`. The availability check ignores the
+appointment's own resources, so a small move (for example +15 minutes) does not conflict with
+itself. Preparation and cleanup windows are shifted by the same amount before the check.
+
+### What counts as busy
+
+- A resource that is `allocated`, `confirmed` or `in_use` blocks its booked time and its
+  preparation and cleanup windows.
+- A `completed` resource blocks only its preparation and cleanup windows, so the cleanup after a
+  finished visit is still protected.
+- Appointments that are `cancelled` or `no_show` never block a slot.
 
 ## Conflict Resolution Workflow
 

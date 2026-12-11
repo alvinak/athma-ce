@@ -1,0 +1,175 @@
+{
+  "id": "dental",
+  "name": "Dental",
+  "version": "0.1.0",
+  "description": "Dental specialty module: odontogram, perio charting, dental procedures, treatment plans and estimates, consent, lab cases and chair scheduling, built on core patients, encounters, scheduling and RCM billing",
+  "author": "athma-ce",
+  "license": "Apache-2.0",
+  "athmaVersion": ">=1.0.0",
+  "specialty": {
+    "code": "DENTAL",
+    "snomed": "394812008",
+    "displayName": "Dental medicine"
+  },
+  "backend": {
+    "targetService": "clinical",
+    "moduleEntrypoint": "./backend/src/dental.module.ts",
+    "prismaSchema": "./backend/prisma/schema.prisma",
+    "migrationDir": "./backend/prisma/migrations",
+    "permissions": [
+      "dental.chart.read",
+      "dental.chart.write",
+      "dental.perio.read",
+      "dental.perio.write",
+      "dental.alert.read",
+      "dental.alert.write",
+      "dental.clinical.read",
+      "dental.clinical.write",
+      "dental.plan.read",
+      "dental.plan.write",
+      "dental.consent.read",
+      "dental.consent.write",
+      "dental.image.read",
+      "dental.image.write",
+      "dental.lab.read",
+      "dental.lab.write",
+      "dental.billing.read",
+      "dental.billing.write",
+      "dental.schedule.read",
+      "dental.schedule.write",
+      "dental.board.read",
+      "dental.board.write",
+      "dental.reports.read",
+      "dental.reports.write",
+      "dental.catalog.read",
+      "dental.catalog.write",
+      "dental.procedure.complete",
+      "dental.plan.approve",
+      "dental.plan.present",
+      "dental.consent.capture",
+      "dental.rx.write",
+      "dental.billing.post",
+      "dental.schedule.book",
+      "dental.schedule.manage",
+      "dental.board.update",
+      "dental.recall.manage"
+    ],
+    "extensionPoints": {
+      "encounterTypes": [
+        "dental_visit",
+        "dental_emergency",
+        "dental_recall",
+        "dental_procedure"
+      ],
+      "noteTemplates": [],
+      "orderCatalogs": [],
+      "observationCodes": []
+    }
+  },
+  "frontend": {
+    "moduleEntrypoint": "./frontend/index.ts",
+    "navigation": [
+      {
+        "section": "dental",
+        "labelKey": "nav.dental",
+        "icon": "Smile",
+        "children": [
+          {
+            "href": "/dental/catalog",
+            "labelKey": "nav.dentalCatalog",
+            "icon": "BookOpen"
+          }
+        ]
+      }
+    ],
+    "routes": [
+      {
+        "path": "/dental/*",
+        "component": "./frontend/pages/index.tsx"
+      }
+    ],
+    "encounterExtensions": {
+      "chartingPanels": [],
+      "encounterSidebarWidgets": []
+    }
+  },
+  "configKeys": [
+    {
+      "key": "feature.nav.dental",
+      "defaultValue": false,
+      "valueType": "boolean",
+      "category": "feature",
+      "description": "Enable Dental module navigation",
+      "isOverridable": true
+    },
+    {
+      "key": "dental.chart.default_numbering",
+      "defaultValue": "FDI",
+      "valueType": "string",
+      "category": "dental",
+      "description": "Tooth numbering shown by default: FDI, UNIVERSAL or PALMER (data is always stored as FDI)",
+      "isOverridable": true
+    },
+    {
+      "key": "dental.plan.require_specialist_approval_over",
+      "defaultValue": 0,
+      "valueType": "number",
+      "category": "dental",
+      "description": "Treatment plans with an estimate above this amount (minor units) need specialist approval; 0 turns the rule off",
+      "isOverridable": true
+    },
+    {
+      "key": "dental.scheduling.default_cleanup_minutes",
+      "defaultValue": 10,
+      "valueType": "number",
+      "category": "dental",
+      "description": "Chair cleanup minutes when a procedure does not set its own",
+      "isOverridable": true
+    },
+    {
+      "key": "dental.scheduling.emergency_hold_release_minutes",
+      "defaultValue": 60,
+      "valueType": "number",
+      "category": "dental",
+      "description": "Release an unused emergency hold this many minutes before it starts",
+      "isOverridable": true
+    },
+    {
+      "key": "dental.recall.default_interval_months",
+      "defaultValue": 6,
+      "valueType": "number",
+      "category": "dental",
+      "description": "Default recall interval after a hygiene visit",
+      "isOverridable": true
+    },
+    {
+      "key": "dental.billing.auto_post_on_complete",
+      "defaultValue": true,
+      "valueType": "boolean",
+      "category": "dental",
+      "description": "Post the RCM charge when a dental procedure is completed",
+      "isOverridable": true
+    },
+    {
+      "key": "dental.consent.minor_age_years",
+      "defaultValue": 18,
+      "valueType": "number",
+      "category": "dental",
+      "description": "Patients younger than this need a guardian to sign consent",
+      "isOverridable": true
+    },
+    {
+      "key": "dental.perio.pocket_alert_mm",
+      "defaultValue": 5,
+      "valueType": "number",
+      "category": "dental",
+      "description": "Highlight probing depths at or above this many millimetres",
+      "isOverridable": true
+    }
+  ],
+  "dependencies": [],
+  "i18n": {
+    "en": "./i18n/en.json",
+    "ar": "./i18n/ar.json"
+  }
+}

@@ -1,7 +1,11 @@
 'use client';
 
 import { useMemo } from 'react';
-import { useParams, useRouter } from 'next/navigation';
+import { useParams, useRouter, useSearchParams } from 'next/navigation';
+import { useTranslations } from 'next-intl';
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { usePluginPatientTabs, PluginPatientTabContent } from '@/lib/plugins';
+import { resolveIcon } from '@/lib/plugins/icon-map';
 import { usePatient } from '@/modules/clinical/hooks/use-patients';
 import { usePatientAppointments } from '@/modules/clinical/hooks/use-appointments';
 import { usePatientEncounters } from '@/modules/clinical/hooks/use-encounters';
@@ -37,6 +41,24 @@ export default function PatientDetailPage() {
   const { data: appointments, isLoading: isAppointmentsLoading } = usePatientAppointments(params.patientId);
   const { data: encounters, isLoading: isEncountersLoading } = usePatientEncounters(params.patientId);
   const { data: staffData } = useStaff({ status: 'active' });
+
+  // Tabs contributed by active specialty plugins (e.g. Dental). With none,
+  // no tab bar is rendered and the page looks exactly as before.
+  const t = useTranslations();
+  const searchParams = useSearchParams();
+  const { tabs: pluginTabs } = usePluginPatientTabs();
+  const requestedTab = searchParams.get('tab');
+  const activePluginTab = pluginTabs.find((tab) => tab.key === requestedTab) ?? null;
+  const activeTabKey = activePluginTab ? activePluginTab.key : 'overview';
+  const selectTab = (key: string) => {
+    const next = new URLSearchParams(searchParams.toString());
+    if (key === 'overview') next.delete('tab');
+    else next.set('tab', key);
+    const query = next.toString();
+    router.replace(`/${params.locale}/patients/${params.patientId}${query ? `?${query}` : ''}`, {
+      scroll: false,
+    });
+  };
 
   const staffMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -228,6 +250,30 @@ export default function PatientDetailPage() {
         </div>
       </div>
 
+      {pluginTabs.length > 0 && (
+        <Tabs value={activeTabKey} onValueChange={selectTab}>
+          <TabsList>
+            <TabsTrigger value="overview">
+              <User className="h-4 w-4 mr-2" />
+              Overview
+            </TabsTrigger>
+            {pluginTabs.map((tab) => {
+              const Icon = tab.icon ? resolveIcon(tab.icon) : null;
+              return (
+                <TabsTrigger key={tab.key} value={tab.key}>
+                  {Icon && <Icon className="h-4 w-4 mr-2" />}
+                  {tab.labelIsKey ? t(tab.label) : tab.label}
+                </TabsTrigger>
+              );
+            })}
+          </TabsList>
+        </Tabs>
+      )}
+
+      {activePluginTab && <PluginPatientTabContent tab={activePluginTab} patientId={patient.id} />}
+
+      {!activePluginTab && (
+      <>
       <div className="grid gap-6 md:grid-cols-2">
         <Card>
           <CardHeader>
@@ -580,6 +626,8 @@ export default function PatientDetailPage() {
           </div>
         </CardContent>
       </Card>
+      </>
+      )}
     </div>
   );
 }

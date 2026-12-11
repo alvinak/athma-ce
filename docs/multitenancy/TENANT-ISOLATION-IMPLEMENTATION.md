@@ -359,6 +359,16 @@ The middleware adds minimal overhead:
 4. **Use PostgreSQL RLS** - enable as an additional safety layer
 5. **Regular security audits** - review bypass mechanisms and system operations
 
+## Stored Files
+
+The clinical service keeps uploaded files on local disk and serves them from `GET /api/v1/files/<path>`.
+Paths must follow `<area>/<tenantId>/<rest...>` (for example `patient-documents/<tenantId>/...` or
+`plugin-dental/<tenantId>/...`); `StorageService.upload()` documents this. The file route returns
+404 unless the second path segment equals the request's tenant id, so a file path from one tenant
+cannot be read with another tenant's headers. It returns 404 rather than 403 so callers cannot tell
+whether the file exists. The route needs the normal tenant headers, so opening a file URL directly
+in a new browser tab (with no headers) does not work; fetch it with the API client and open the blob.
+
 ## Migration Guide
 
 ### Migrating Existing Controllers
